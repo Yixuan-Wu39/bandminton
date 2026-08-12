@@ -51,6 +51,26 @@ motion data. Therefore a third party can inspect and rerun the pipeline with
 their own consented data, but cannot independently recreate this exact numeric
 result from this repository alone.
 
+## Separate mixed-order replay check
+
+The development record also contains one exploratory held-out replay. The
+recording was not used to cut swing windows or fit the classifier. After the
+recording, its wearer provided the intended eight-swing order: forehand
+overhead, backhand overhead, forehand underhand, backhand underhand, then the
+same four classes again.
+
+When the original raw accelerometer stream was replayed through the same
+on-device gate and packed model, the app detected eight candidate swings and
+their four-class order matched all eight supplied labels. This is reported as
+an **8/8 exploratory replay check**, not as a second accuracy estimate or
+evidence of generalisation. The test is too small, uses the same early
+right-handed collection context, and does not represent live match noise.
+
+The same replay-era count calibration found 139 detected candidates across the
+13 early training recordings against an approximately 130-swing manual
+reference. That is roughly 6.9% over-counting, so the current gate should not
+be represented as a reliable match swing counter.
+
 ## Model and validation scope
 
 The bundled model is a compact centroid-based trajectory representation. The
