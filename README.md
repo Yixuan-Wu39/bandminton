@@ -49,6 +49,8 @@ validation path; other packages remain unverified until community testing.
 
 Read [Safety and Testing](docs/safety-and-testing.md) and
 [Device Adaptation](docs/device-adaptation.md) before sideloading an RPK.
+For the engineering path behind the current system, read the
+[development history](docs/DEVELOPMENT_HISTORY.md).
 
 ## Development
 
