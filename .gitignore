@@ -1,0 +1,42 @@
+# Node and Vela build products
+node_modules/
+build/
+dist/
+.toolchains/
+*.rpk
+*.apk
+*.aab
+*.jsc
+
+# Local research, recordings, trained artifacts, and visual exports
+outputs/
+work/
+*.ndjson
+*.csv
+*.log
+
+# Android build products and credentials
+android-companion/.gradle/
+android-companion/build/
+android-companion/app/build/
+android-companion/keystore/
+android-companion/**/*.jks
+android-companion/**/signing.properties
+android-companion/app/libs/*.aar
+/android-companion/
+/scripts/build-android-companion.ps1
+
+# IDE and platform noise
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.idsig
+
+# Local third-party archives. Public distribution must document provenance separately.
+third_party/
+tools/
+
+# Private research notes based on third-party binaries or personal install routes
+docs/reference-bmtsmash-rpk.md
+docs/true-device-collection.md
