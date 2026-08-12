@@ -9,10 +9,10 @@ then analyse personal swing intensity separately.
 
 The project currently targets right-handed use and four structural classes:
 
-- Forehand overhead
-- Backhand overhead
-- Forehand underhand
-- Backhand underhand
+- **Forehand overhead** (`forehand_overhead`)
+- **Backhand overhead** (`backhand_overhead`)
+- **Forehand underhand** (`forehand_underhand`)
+- **Backhand underhand** (`backhand_underhand`)
 
 It does **not** claim to measure racket-head speed, shuttle speed, calories,
 medical metrics, or professional coaching quality.
@@ -29,6 +29,44 @@ medical metrics, or professional coaching quality.
 
 The Android receiver, raw volunteer recordings, signed builds, and proprietary
 SDK binaries are deliberately excluded from the public repository.
+
+## Portability and localisation
+
+The current implementation is Xiaomi Vela-specific, but the core design is not:
+continuous signed three-axis acceleration, candidate-motion gating, trajectory
+features, a compact classifier, and session-level aggregation can be ported to
+other smartwatch and fitness-band platforms. A port must still be treated as a
+new device-validation effort. Sampling rate, axis conventions, timestamps,
+sensor calibration, application lifecycle, display constraints, power behaviour,
+and permission models vary by vendor and can materially affect recognition.
+
+The wearable UI is intentionally Chinese in this first release. Xiaomi's band
+ecosystem and the project's initial real-device users are primarily Chinese, so
+the on-device interface prioritises clear Chinese use during installation,
+collection, and training. The engineering entry points, data contracts, model
+documentation, and contribution process are maintained in English to support
+international review and ports. Localised UI translations are welcome when they
+are tested on the target device.
+
+## Future sensor integration
+
+The present classifier uses accelerometer trajectories only. This is a deliberate
+baseline rather than a claim that additional sensors are unnecessary.
+
+- **Gyroscope integration:** where a wearable exposes reliable, documented,
+  time-synchronised gyroscope samples, a future port can evaluate angular
+  velocity and orientation-change features alongside acceleration. The target is
+  improved motion-context and rejection behaviour, especially for structurally
+  similar wrist paths. Gyroscope data will not be assumed available across
+  Xiaomi or other vendors, and any fusion model must be calibrated and evaluated
+  per device family before release.
+- **Heart-rate integration:** where continuous exercise heart-rate access is
+  officially supported, heart rate may be used as optional session-load context
+  (for example, time in a relative intensity range). It will not be used as an
+  input to determine a swing class, as a medical measurement, or as the basis
+  of a calorie claim. Availability, sampling cadence, wear-state quality,
+  consent, privacy handling, and battery cost must be verified for each
+  platform before this capability is enabled.
 
 ## Current validation status
 

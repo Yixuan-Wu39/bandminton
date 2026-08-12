@@ -54,6 +54,9 @@ audited without hidden duplicates or ambiguous labels.
   confusion matrix for every candidate model.
 - Add a calibrated unknown-motion gate before considering fine-grained
   badminton-specific labels.
+- Evaluate gyroscope fusion only on device families that expose reliable,
+  documented, time-synchronised samples; compare it against the accelerometer-
+  only baseline for both class accuracy and unknown-motion rejection.
 
 **Exit criterion:** a multi-participant evaluation shows stable performance and
 documents failures, especially confusing backhand variants and real-match
@@ -71,6 +74,10 @@ movement.
   trajectories and model errors.
 - Investigate net-play and rally-context labels only after a dedicated dataset
   and a reliable unknown-motion baseline exist.
+- Consider officially supported continuous exercise heart-rate integration as
+  optional session-load context, with per-platform consent, privacy, sampling,
+  and battery validation. It must not become a swing-class input or a medical
+  or calorie claim.
 
 **Exit criterion:** the product gives useful training feedback while clearly
 separating what was measured, inferred, and not known.
