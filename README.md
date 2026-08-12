@@ -1,5 +1,8 @@
 # Bandminton
 
+[![Test](https://github.com/Yixuan-Wu39/bandminton/actions/workflows/test.yml/badge.svg)](https://github.com/Yixuan-Wu39/bandminton/actions/workflows/test.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 **Open, safety-conscious badminton motion analysis for Xiaomi Vela wearables.**
 
 Bandminton is a lightweight Vela JS Quick App and data toolchain for exploring
