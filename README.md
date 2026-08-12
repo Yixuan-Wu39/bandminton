@@ -32,11 +32,12 @@ SDK binaries are deliberately excluded from the public repository.
 
 ## Current validation status
 
-The current right-handed model has an **internal controlled-air-swing** result
-of **90.8% accuracy** and **90.7% macro F1** using leave-one-recording-out
-validation over 130 labelled swing windows from 13 recordings. This is a
-development signal, not a claim about real matches, other users, left-handed
-wear, or every Xiaomi wearable.
+An internal evaluation associated with the initial right-handed trajectory
+model reported **90.8% accuracy** and **90.7% macro F1** in controlled air
+swings. It used leave-one-recording-out validation over 130 labelled swing
+windows from 13 recordings. This is a development signal, not a claim about
+real matches, other users, left-handed wear, or every Xiaomi wearable. Read
+the [model card](docs/MODEL_CARD.md) before quoting or comparing this result.
 
 ## Safety and compatibility
 
