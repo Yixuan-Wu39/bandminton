@@ -1,0 +1,95 @@
+# Bandminton
+
+**Open, safety-conscious badminton motion analysis for Xiaomi Vela wearables.**
+
+Bandminton is a lightweight Vela JS Quick App and data toolchain for exploring
+badminton swing structure on constrained wearables. It is designed around a
+simple principle: classify the *shape and direction* of a motion trajectory,
+then analyse personal swing intensity separately.
+
+The project currently targets right-handed use and four structural classes:
+
+- Forehand overhead
+- Backhand overhead
+- Forehand underhand
+- Backhand underhand
+
+It does **not** claim to measure racket-head speed, shuttle speed, calories,
+medical metrics, or professional coaching quality.
+
+## What is in this repository
+
+- A Vela JS main application for on-device swing feedback and session portraits.
+- A separate collector application that records continuous, labelled
+  accelerometer segments without forcing on-device single-swing splits.
+- Reproducible Node.js scripts for data recovery, de-duplication, feature
+  extraction, model training, validation, and on-band model packing.
+- A lightweight, on-device trajectory model and state machine.
+- Tests, device manifests, and release-safety documentation.
+
+The Android receiver, raw volunteer recordings, signed builds, and proprietary
+SDK binaries are deliberately excluded from the public repository.
+
+## Current validation status
+
+The current right-handed model has an **internal controlled-air-swing** result
+of **90.8% accuracy** and **90.7% macro F1** using leave-one-recording-out
+validation over 130 labelled swing windows from 13 recordings. This is a
+development signal, not a claim about real matches, other users, left-handed
+wear, or every Xiaomi wearable.
+
+## Safety and compatibility
+
+Bandminton is a normal Vela Quick App, not firmware. It never flashes device
+software, accesses system partitions, or starts accelerometer collection until
+the wearer taps **Start**. Still, third-party RPK installation has device and
+firmware compatibility risk. Only Xiaomi Smart Band 9 Pro has a project
+validation path; other packages remain unverified until community testing.
+
+Read [Safety and Testing](docs/safety-and-testing.md) and
+[Device Adaptation](docs/device-adaptation.md) before sideloading an RPK.
+
+## Development
+
+Prerequisites:
+
+- Node.js 16 or newer
+- pnpm
+- Xiaomi AIoT Toolkit / AIoT IDE for Vela builds
+
+```powershell
+pnpm install
+pnpm test
+pnpm run build:band9pro
+```
+
+The JSC build script stages the project into an ASCII-only temporary directory
+before invoking the Vela toolchain. This avoids known Windows path issues with
+non-ASCII workspace paths.
+
+Useful commands:
+
+```powershell
+pnpm run build:band9pro
+pnpm run build:band10pro
+pnpm run build:band9
+pnpm run build:band10
+pnpm run build:collector
+pnpm run ml:pipeline -- "C:\path\to\training-manifest.json"
+pnpm run ml:check -- "C:\path\to\training-manifest.json"
+```
+
+## Project direction
+
+See [Roadmap](docs/ROADMAP.md), [Maintenance Policy](docs/MAINTAINING.md),
+[Architecture](docs/ARCHITECTURE.md), and [Contributing](CONTRIBUTING.md).
+
+## License
+
+Bandminton source code is available under the [MIT License](LICENSE).
+
+## Status
+
+This is an active experimental project. The main goals are reproducible
+evaluation, conservative claims, safe device testing, and community-led
+validation across real hardware.
