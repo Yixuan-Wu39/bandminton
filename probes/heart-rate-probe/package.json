@@ -1,0 +1,14 @@
+{
+  "name": "heart-rate-probe-rpk",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Standalone Xiaomi Vela heart-rate API probe.",
+  "scripts": {
+    "build": "aiot build --enable-jsc",
+    "build:plain": "aiot build"
+  },
+  "devDependencies": {
+    "@aiot-toolkit/jsc": "^1.0.3",
+    "aiot-toolkit": "^2.0.5"
+  }
+}

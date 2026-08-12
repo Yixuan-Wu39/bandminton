@@ -1,0 +1,37 @@
+{
+  "name": "bandminton-swing",
+  "version": "0.1.0",
+  "description": "Bandminton, a lightweight Xiaomi Vela quick app for badminton swing feedback on Xiaomi Smart Band 9 Pro.",
+  "private": true,
+  "scripts": {
+    "test": "node tests/run.js",
+    "build": "node scripts/build-jsc-ascii.js app",
+    "build:app": "node scripts/build-jsc-ascii.js app",
+    "build:band9pro": "node scripts/build-jsc-ascii.js band9pro",
+    "build:band10pro": "node scripts/build-jsc-ascii.js band10pro",
+    "build:band9": "node scripts/build-jsc-ascii.js band9",
+    "build:band10": "node scripts/build-jsc-ascii.js band10",
+    "build:bands": "node scripts/build-jsc-ascii.js band9pro && node scripts/build-jsc-ascii.js band10pro && node scripts/build-jsc-ascii.js band9 && node scripts/build-jsc-ascii.js band10",
+    "build:collector": "node scripts/build-jsc-ascii.js collector",
+    "build:all": "node scripts/build-jsc-ascii.js app && node scripts/build-jsc-ascii.js collector",
+    "build:plain": "aiot build",
+    "build:jsc": "aiot build --enable-jsc",
+    "release": "aiot release --enable-jsc",
+    "collector:pull": "node scripts/pull-collector-data.js",
+    "collector:convert": "node scripts/convert-collector-data.js",
+    "collector:features": "node scripts/extract-trajectory-features.js",
+    "ml:train": "node scripts/train-trajectory-model.js",
+    "ml:pipeline": "node scripts/run-ml-pipeline.js",
+    "ml:check": "node scripts/check-ml-readiness.js",
+    "ml:pack": "node scripts/export-onband-trajectory-model.js",
+    "collector:ingest": "node scripts/ingest-collector-data.js",
+    "collector:from-log": "node scripts/extract-log-export.js"
+  },
+  "engines": {
+    "node": ">=8.10"
+  },
+  "devDependencies": {
+    "@aiot-toolkit/jsc": "^1.0.3",
+    "aiot-toolkit": "^2.0.5"
+  }
+}

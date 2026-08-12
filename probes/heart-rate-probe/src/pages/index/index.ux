@@ -1,0 +1,445 @@
+<template>
+  <div class="page">
+    <text class="title">心率探针</text>
+
+    <div class="panel">
+      <text class="label">当前心率</text>
+      <text class="bpm">{{ bpmText }}</text>
+      <text class="status">{{ statusText }}</text>
+    </div>
+
+    <div class="grid">
+      <div class="cell">
+        <text class="cell-value">{{ subText }}</text>
+        <text class="cell-label">订阅</text>
+      </div>
+      <div class="cell">
+        <text class="cell-value">{{ getText }}</text>
+        <text class="cell-label">读取</text>
+      </div>
+    </div>
+
+    <div class="info">
+      <text class="line">方法: {{ methodText }}</text>
+      <text class="line">原始: {{ rawText }}</text>
+      <text class="line">次数: {{ countText }}</text>
+    </div>
+
+    <div class="log">
+      <text class="log-line">{{ log1 }}</text>
+      <text class="log-line">{{ log2 }}</text>
+      <text class="log-line">{{ log3 }}</text>
+      <text class="log-line">{{ log4 }}</text>
+      <text class="log-line">{{ log5 }}</text>
+    </div>
+
+    <div class="actions">
+      <input class="btn primary" type="button" value="{{ primaryText }}" onclick="toggleProbe">
+      <input class="btn" type="button" value="读一次" onclick="readOnce">
+      <input class="btn" type="button" value="清空" onclick="clearLog">
+    </div>
+  </div>
+</template>
+
+<script>
+import sensor from "@system.sensor"
+import router from "@system.router"
+
+var SUBSCRIBE_METHODS = [
+  "subscribeHeartRate",
+  "subscribeHeartRateSensor",
+  "subscribeHrate",
+  "subscribeHR"
+]
+
+var UNSUBSCRIBE_METHODS = [
+  "unsubscribeHeartRate",
+  "unsubscribeHeartRateSensor",
+  "unsubscribeHrate",
+  "unsubscribeHR"
+]
+
+var GETTER_METHODS = [
+  "getHeartRate",
+  "readHeartRate",
+  "getHeartRateSensor",
+  "getHrate",
+  "getHR"
+]
+
+function hasMethod(name) {
+  return sensor && typeof sensor[name] === "function"
+}
+
+function compactRaw(value) {
+  var text = ""
+  try {
+    text = typeof value === "string" ? value : JSON.stringify(value)
+  } catch (err) {
+    text = String(value)
+  }
+  if (!text) return "-"
+  if (text.length > 34) return text.slice(0, 31) + "..."
+  return text
+}
+
+function numberFromValue(value) {
+  if (typeof value === "number") return value
+  if (!value) return 0
+  var keys = ["heartRate", "heart_rate", "hr", "bpm", "rate", "value"]
+  var i
+  for (i = 0; i < keys.length; i += 1) {
+    if (typeof value[keys[i]] === "number") return value[keys[i]]
+  }
+  if (typeof value.data === "object") return numberFromValue(value.data)
+  return 0
+}
+
+function guessBpm(value) {
+  var bpm = Math.round(numberFromValue(value) || 0)
+  if (bpm > 300 && bpm % 256 === 0) bpm = Math.round(bpm / 256)
+  if (bpm < 25 || bpm > 240) return 0
+  return bpm
+}
+
+function methodList(names) {
+  var found = []
+  var i
+  for (i = 0; i < names.length; i += 1) {
+    if (hasMethod(names[i])) found.push(names[i])
+  }
+  return found
+}
+
+export default {
+  private: {
+    running: false,
+    primaryText: "开始",
+    bpmText: "--",
+    statusText: "未开始",
+    methodText: "-",
+    rawText: "-",
+    countText: "0",
+    subText: "0",
+    getText: "0",
+    count: 0,
+    timer: null,
+    activeMethod: "",
+    getterMethod: "",
+    subscribeMethods: [],
+    getterMethods: [],
+    logItems: [],
+    log1: "",
+    log2: "",
+    log3: "",
+    log4: "",
+    log5: ""
+  },
+
+  onInit() {
+    this.refreshMethods()
+    this.pushLog("就绪")
+  },
+
+  onDestroy() {
+    this.stopProbe()
+  },
+
+  refreshMethods() {
+    this.subscribeMethods = methodList(SUBSCRIBE_METHODS)
+    this.getterMethods = methodList(GETTER_METHODS)
+    this.subText = String(this.subscribeMethods.length)
+    this.getText = String(this.getterMethods.length)
+    if (!this.subscribeMethods.length && !this.getterMethods.length) {
+      this.statusText = "未开放"
+      this.methodText = "无心率接口"
+    } else {
+      this.statusText = "可测试"
+      this.methodText = this.subscribeMethods.concat(this.getterMethods).join(",")
+    }
+  },
+
+  pushLog(text) {
+    var now = new Date()
+    var mm = now.getMinutes() < 10 ? "0" + now.getMinutes() : String(now.getMinutes())
+    var ss = now.getSeconds() < 10 ? "0" + now.getSeconds() : String(now.getSeconds())
+    this.logItems.unshift(mm + ":" + ss + " " + text)
+    if (this.logItems.length > 5) this.logItems = this.logItems.slice(0, 5)
+    this.log1 = this.logItems[0] || ""
+    this.log2 = this.logItems[1] || ""
+    this.log3 = this.logItems[2] || ""
+    this.log4 = this.logItems[3] || ""
+    this.log5 = this.logItems[4] || ""
+  },
+
+  applyValue(value, source) {
+    var bpm = guessBpm(value)
+    this.rawText = compactRaw(value)
+    this.methodText = source || this.methodText
+    if (bpm > 0) {
+      this.bpmText = String(bpm)
+      this.statusText = "收到心率"
+      this.count += 1
+      this.countText = String(this.count)
+      this.pushLog("心率 " + bpm + " 来自 " + source)
+    } else {
+      this.pushLog("收到原始值, 未识别")
+    }
+  },
+
+  toggleProbe() {
+    if (this.running) {
+      this.stopProbe()
+    } else {
+      this.startProbe()
+    }
+  },
+
+  startProbe() {
+    this.refreshMethods()
+    this.clearTimer()
+    this.running = true
+    this.primaryText = "停止"
+    this.statusText = "测试中"
+    if (this.subscribeMethods.length) {
+      this.trySubscribe(0)
+      return
+    }
+    if (this.getterMethods.length) {
+      this.startPolling(this.getterMethods[0])
+      return
+    }
+    this.running = false
+    this.primaryText = "开始"
+    this.statusText = "未开放"
+    this.pushLog("没有找到心率接口")
+  },
+
+  trySubscribe(index) {
+    var self = this
+    if (!this.running) return
+    if (index >= this.subscribeMethods.length) {
+      if (this.getterMethods.length) {
+        this.startPolling(this.getterMethods[0])
+      } else {
+        this.statusText = "订阅失败"
+        this.pushLog("订阅接口均失败")
+      }
+      return
+    }
+    var method = this.subscribeMethods[index]
+    this.activeMethod = method
+    this.methodText = method
+    this.pushLog("尝试订阅 " + method)
+    try {
+      sensor[method]({
+        callback: function (ret) {
+          self.applyValue(ret, method)
+        },
+        success: function (ret) {
+          if (ret) self.applyValue(ret, method)
+        },
+        fail: function (data, code) {
+          self.pushLog(method + " 失败 " + String(code || data || ""))
+          self.trySubscribe(index + 1)
+        }
+      })
+    } catch (err) {
+      this.pushLog(method + " 调用异常")
+      this.trySubscribe(index + 1)
+    }
+  },
+
+  startPolling(method) {
+    var self = this
+    this.getterMethod = method
+    this.methodText = method
+    this.statusText = "轮询中"
+    this.pushLog("轮询 " + method)
+    this.pollOnce(method)
+    this.timer = setInterval(function () {
+      self.pollOnce(method)
+    }, 1200)
+  },
+
+  pollOnce(method) {
+    var self = this
+    if (!method || !hasMethod(method)) return false
+    try {
+      var ret = sensor[method]()
+      if (ret !== undefined) {
+        this.applyValue(ret, method)
+        return true
+      }
+    } catch (err) {
+      try {
+        sensor[method]({
+          success: function (ret) {
+            self.applyValue(ret, method)
+          },
+          callback: function (ret) {
+            self.applyValue(ret, method)
+          },
+          fail: function (data, code) {
+            self.pushLog(method + " 失败 " + String(code || data || ""))
+          }
+        })
+        return true
+      } catch (inner) {
+        this.pushLog(method + " 调用异常")
+      }
+    }
+    return false
+  },
+
+  readOnce() {
+    this.refreshMethods()
+    if (!this.getterMethods.length) {
+      this.pushLog("没有读取接口")
+      return
+    }
+    this.pollOnce(this.getterMethods[0])
+  },
+
+  clearTimer() {
+    if (this.timer) {
+      clearInterval(this.timer)
+      this.timer = null
+    }
+  },
+
+  stopProbe() {
+    var i
+    this.clearTimer()
+    for (i = 0; i < UNSUBSCRIBE_METHODS.length; i += 1) {
+      if (!hasMethod(UNSUBSCRIBE_METHODS[i])) continue
+      try {
+        sensor[UNSUBSCRIBE_METHODS[i]]()
+      } catch (err) {}
+    }
+    this.running = false
+    this.primaryText = "开始"
+    this.statusText = "已停止"
+    this.pushLog("已停止")
+  },
+
+  clearLog() {
+    this.count = 0
+    this.countText = "0"
+    this.rawText = "-"
+    this.bpmText = "--"
+    this.logItems = []
+    this.log1 = ""
+    this.log2 = ""
+    this.log3 = ""
+    this.log4 = ""
+    this.log5 = ""
+    this.pushLog("已清空")
+  },
+
+  onBackPress() {
+    this.stopProbe()
+    router.back()
+  }
+}
+</script>
+
+<style>
+.page {
+  width: 192px;
+  height: 490px;
+  background-color: #06080d;
+  padding: 10px;
+  flex-direction: column;
+}
+.title {
+  color: #f8fafc;
+  font-size: 22px;
+  font-weight: 700;
+  margin-bottom: 8px;
+}
+.panel {
+  height: 104px;
+  border-radius: 8px;
+  background-color: #101827;
+  padding: 10px;
+  margin-bottom: 8px;
+}
+.label {
+  color: #8ea3b8;
+  font-size: 13px;
+}
+.bpm {
+  color: #ff5d73;
+  font-size: 44px;
+  font-weight: 800;
+  margin-top: 4px;
+}
+.status {
+  color: #cbd5e1;
+  font-size: 13px;
+}
+.grid {
+  flex-direction: row;
+  height: 58px;
+  margin-bottom: 8px;
+}
+.cell {
+  width: 84px;
+  height: 58px;
+  border-radius: 8px;
+  background-color: #0f172a;
+  padding: 7px;
+  margin-right: 6px;
+}
+.cell-value {
+  color: #38f2c2;
+  font-size: 22px;
+  font-weight: 700;
+}
+.cell-label {
+  color: #94a3b8;
+  font-size: 12px;
+}
+.info {
+  height: 78px;
+  border-radius: 8px;
+  background-color: #0b1220;
+  padding: 7px;
+  margin-bottom: 8px;
+}
+.line {
+  color: #dbeafe;
+  font-size: 11px;
+  height: 20px;
+}
+.log {
+  height: 112px;
+  border-radius: 8px;
+  background-color: #070b13;
+  padding: 7px;
+  margin-bottom: 8px;
+}
+.log-line {
+  color: #94a3b8;
+  font-size: 10px;
+  height: 19px;
+}
+.actions {
+  flex-direction: row;
+  height: 44px;
+}
+.btn {
+  width: 54px;
+  height: 38px;
+  border-radius: 8px;
+  background-color: #1e293b;
+  color: #e2e8f0;
+  font-size: 13px;
+  margin-right: 5px;
+}
+.primary {
+  background-color: #0f766e;
+  color: #ffffff;
+}
+</style>

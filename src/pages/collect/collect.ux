@@ -1,0 +1,1291 @@
+<template>
+  <div class="page">
+    <div class="topbar">
+      <text class="brand">采数据</text>
+      <text class="state">{{ statusText }}</text>
+    </div>
+
+    <div class="label-panel">
+      <text class="label-name">{{ labelName }}</text>
+      <text class="label-hint">{{ labelHint }}</text>
+      <text class="label-code">{{ labelCode }}</text>
+    </div>
+
+    <div class="stats-row">
+      <div class="stat-card">
+        <text class="stat-value">{{ savedCount }}</text>
+        <text class="stat-label">已存</text>
+      </div>
+      <div class="stat-card">
+        <text class="stat-value">{{ liveCount }}</text>
+        <text class="stat-label">样本</text>
+      </div>
+      <div class="stat-card">
+        <text class="stat-value hr-value">{{ phoneText }}</text>
+        <text class="stat-label">传感</text>
+      </div>
+    </div>
+
+    <div class="file-panel">
+      <div class="file-head">
+        <text class="file-label">批次</text>
+        <text class="file-value">{{ batchId }}</text>
+      </div>
+      <div class="live-track">
+        <div class="live-fill" style="width: {{ liveBarWidth }}px;"></div>
+      </div>
+      <text class="hint">{{ exportHint }}</text>
+    </div>
+
+    <div class="session-panel">
+      <div class="session-head">
+        <text class="session-title">{{ screenTitle }}</text>
+        <text class="session-time">{{ screenRight }}</text>
+      </div>
+      <text class="screen-line">{{ screenLine1 }}</text>
+      <text class="screen-line">{{ screenLine2 }}</text>
+      <text class="screen-line dim-line">{{ screenLine3 }}</text>
+    </div>
+
+    <text class="error">{{ errorText }}</text>
+
+    <div class="actions">
+      <input class="label-btn" type="button" value="{{ labelButtonText }}" onclick="labelAction">
+      <input class="small-btn" type="button" value="{{ saveButtonText }}" onclick="saveAction">
+      <input class="small-btn" type="button" value="{{ clearButtonText }}" onclick="clearAction">
+      <input class="small-btn" type="button" value="{{ exportButtonText }}" onclick="exportData">
+      <input class="primary-btn" type="button" value="{{ primaryText }}" onclick="primaryAction">
+    </div>
+  </div>
+</template>
+
+<script>
+import sensor from "@system.sensor"
+import storage from "@system.storage"
+import file from "@system.file"
+import router from "@system.router"
+import vibrator from "@system.vibrator"
+import interconnect from "@system.interconnect"
+import brightness from "@system.brightness"
+import createSwingEngine from "../../common/swingEngine"
+import createCollectionRecorder from "../../common/collectionRecorder"
+
+var DATA_URI = "internal://files/bandminton_collect.ndjson"
+var META_KEY = "bandminton.collect.meta"
+var HAND = "right"
+var HAND_NAME = "右手"
+var LIVE_BAR_MAX = 144
+var MANUAL_SEGMENT_CHUNK_SIZE = 128
+var MANUAL_SCALE = 1000
+var GYRO_STALE_MS = 140
+var GRAVITY = 9.80665
+var KEEP_SCREEN_DURING_COLLECT = true
+var engine = null
+var recorder = null
+var lastUiAt = 0
+var sessionTimer = null
+var sessionStartedAt = 0
+var latestGyro = null
+var gyroAvailable = false
+var manualSegmentSamples = []
+var manualSegmentId = ""
+var manualSegmentStarted = false
+var manualSegmentChunkIndex = 0
+var manualSegmentSampleCount = 0
+var manualSegmentLabel = null
+var manualSegmentStats = null
+var manualWriteQueue = []
+var manualWriteBusy = false
+var manualWriteFailed = false
+var phoneConnect = null
+
+function keepScreenAwake(enabled) {
+  if (!KEEP_SCREEN_DURING_COLLECT) return
+  if (!brightness || typeof brightness.setKeepScreenOn !== "function") return
+  try {
+    brightness.setKeepScreenOn({
+      keepScreenOn: !!enabled,
+      fail: function (data, code) {
+        console.log("collector keep screen failed", data, code)
+      }
+    })
+  } catch (err) {
+    console.log("collector keep screen error", err)
+  }
+}
+
+function createBatchId() {
+  var value = Date.now().toString(36).toUpperCase()
+  return "B" + value.slice(Math.max(0, value.length - 5))
+}
+
+function safeParseMeta(raw) {
+  if (!raw) return null
+  try {
+    return JSON.parse(raw)
+  } catch (err) {
+    console.log("collector meta parse failed", err)
+    return null
+  }
+}
+
+function barWidth(value, maxWidth) {
+  var normalized = Math.max(0, Math.min(96, value || 0))
+  return Math.max(8, Math.min(maxWidth, Math.round((normalized / 96) * maxWidth)))
+}
+
+function clamp(value, min, max) {
+  if (value < min) return min
+  if (value > max) return max
+  return value
+}
+
+function round(value, decimals) {
+  var factor = Math.pow(10, decimals || 0)
+  return Math.round((value || 0) * factor) / factor
+}
+
+function formatDuration(seconds) {
+  seconds = Math.max(0, Math.round(seconds || 0))
+  var hours = Math.floor(seconds / 3600)
+  var minutes = Math.floor((seconds % 3600) / 60)
+  var secs = seconds % 60
+  var hh = hours < 10 ? "0" + hours : String(hours)
+  var mm = minutes < 10 ? "0" + minutes : String(minutes)
+  var ss = secs < 10 ? "0" + secs : String(secs)
+  return hh + ":" + mm + ":" + ss
+}
+
+function createExportId() {
+  var value = Date.now().toString(36).toUpperCase()
+  return "E" + value.slice(Math.max(0, value.length - 6))
+}
+
+function createSegmentId(batchId) {
+  var value = Date.now().toString(36).toUpperCase()
+  return (batchId || "B0") + "-S" + value.slice(Math.max(0, value.length - 6))
+}
+
+function magnitude(sample) {
+  return Math.sqrt(sample.x * sample.x + sample.y * sample.y + sample.z * sample.z)
+}
+
+function createManualStats() {
+  return {
+    count: 0,
+    startAt: 0,
+    endAt: 0,
+    unitScale: 1,
+    baseline: 0,
+    lastG: 0,
+    lastSampleAt: 0,
+    peakG: 0,
+    peakJerk: 0,
+    impactG: 0,
+    impactJerk: 0,
+    impactAt: 0,
+    impulse: 0
+  }
+}
+
+function updateManualStats(stats, sample) {
+  var rawMag = magnitude(sample)
+  if (!stats.count) {
+    stats.startAt = sample.t
+    stats.endAt = sample.t
+    stats.unitScale = rawMag > 3 ? GRAVITY : 1
+    stats.baseline = rawMag / stats.unitScale
+    stats.lastG = stats.baseline
+    stats.lastSampleAt = sample.t
+    stats.impactAt = sample.t
+  }
+
+  var rawG = rawMag / stats.unitScale
+  var dynamicG = Math.abs(rawG - stats.baseline)
+  var dt = stats.count > 0 ? clamp((sample.t - stats.lastSampleAt) / 1000, 0.012, 0.12) : 0.02
+  var jerk = Math.abs(rawG - stats.lastG) / dt
+  var impactScore = dynamicG * 24 + Math.min(jerk, 60) * 0.95
+  var bestScore = stats.impactG * 24 + Math.min(stats.impactJerk, 60) * 0.95
+
+  stats.peakG = Math.max(stats.peakG, dynamicG)
+  stats.peakJerk = Math.max(stats.peakJerk, jerk)
+  stats.impulse += dynamicG * dt
+  if (impactScore >= bestScore) {
+    stats.impactG = dynamicG
+    stats.impactJerk = jerk
+    stats.impactAt = sample.t
+  }
+  stats.count += 1
+  stats.endAt = sample.t
+  stats.lastSampleAt = sample.t
+  stats.lastG = rawG
+}
+
+function buildManualSegmentEventFromStats(stats) {
+  if (!stats || !stats.count) {
+    return {
+      score: 0,
+      grade: "标注",
+      peakG: 0,
+      jerk: 0,
+      impactG: 0,
+      impactJerk: 0,
+      impulse: 0,
+      durationMs: 0,
+      impactOffsetMs: 0,
+      splitReason: "manual_segment_no_split"
+    }
+  }
+
+  var durationMs = Math.max(0, stats.endAt - stats.startAt)
+  var score = clamp(Math.round(stats.peakG * 20 + Math.min(stats.peakJerk, 45) * 0.9 + stats.impulse * 42), 0, 99)
+  return {
+    score: score,
+    grade: "标注",
+    peakG: round(stats.peakG, 2),
+    jerk: round(stats.peakJerk, 1),
+    impactG: round(stats.impactG, 2),
+    impactJerk: round(stats.impactJerk, 1),
+    impulse: round(stats.impulse, 3),
+    durationMs: Math.round(durationMs),
+    impactOffsetMs: Math.max(0, Math.round(stats.impactAt - stats.startAt)),
+    splitReason: "manual_segment_no_split"
+  }
+}
+
+function appendManualSegmentSample(sample) {
+  if (!manualSegmentStats) manualSegmentStats = createManualStats()
+  updateManualStats(manualSegmentStats, sample)
+  manualSegmentSampleCount = manualSegmentStats.count
+  var gyro = latestGyro && sample.t - latestGyro.t <= GYRO_STALE_MS ? latestGyro : null
+  manualSegmentSamples.push([
+    Math.max(0, Math.round(sample.t - manualSegmentStats.startAt)),
+    Math.round((sample.x || 0) * MANUAL_SCALE),
+    Math.round((sample.y || 0) * MANUAL_SCALE),
+    Math.round((sample.z || 0) * MANUAL_SCALE),
+    Math.round(((gyro && gyro.x) || 0) * MANUAL_SCALE),
+    Math.round(((gyro && gyro.y) || 0) * MANUAL_SCALE),
+    Math.round(((gyro && gyro.z) || 0) * MANUAL_SCALE)
+  ])
+}
+
+function resetManualSegmentState() {
+  manualSegmentSamples = []
+  manualSegmentId = ""
+  manualSegmentStarted = false
+  manualSegmentChunkIndex = 0
+  manualSegmentSampleCount = 0
+  manualSegmentLabel = null
+  manualSegmentStats = null
+  manualWriteFailed = false
+}
+
+function ensurePhoneConnect() {
+  if (phoneConnect) return phoneConnect
+  try {
+    phoneConnect = interconnect.instance()
+    phoneConnect.onopen = function () {
+      console.log("collector phone connection opened")
+    }
+    phoneConnect.onclose = function (data) {
+      console.log("collector phone connection closed", data)
+    }
+    phoneConnect.onerror = function (data) {
+      console.log("collector phone connection error", data)
+    }
+  } catch (err) {
+    console.log("collector phone connection init failed", err)
+    phoneConnect = null
+  }
+  return phoneConnect
+}
+
+function sendDataToPhone(text) {
+  if (!text) return
+  var conn = ensurePhoneConnect()
+  if (!conn || !conn.send) return
+  var lines = String(text).split("\n")
+  var i
+  for (i = 0; i < lines.length; i += 1) {
+    if (!lines[i]) continue
+    try {
+      conn.send({
+        data: {
+          kind: "bandminton_ndjson",
+          v: 1,
+          ts: Date.now(),
+          payload: lines[i] + "\n"
+        },
+        fail: function (data, code) {
+          console.log("collector phone send failed", data, code)
+        }
+      })
+    } catch (err) {
+      console.log("collector phone send error", err)
+    }
+  }
+}
+
+function enqueueDataWrite(text, success, fail) {
+  manualWriteQueue.push({
+    text: text,
+    success: success,
+    fail: fail
+  })
+  drainDataWrite()
+}
+
+function drainDataWrite() {
+  if (manualWriteBusy || !manualWriteQueue.length) return
+  var item = manualWriteQueue.shift()
+  manualWriteBusy = true
+  file.writeText({
+    uri: DATA_URI,
+    text: item.text,
+    append: true,
+    success: function () {
+      sendDataToPhone(item.text)
+      manualWriteBusy = false
+      if (item.success) item.success()
+      drainDataWrite()
+    },
+    fail: function (data, code) {
+      sendDataToPhone(item.text)
+      manualWriteBusy = false
+      manualWriteFailed = true
+      if (item.fail) item.fail(data, code)
+      drainDataWrite()
+    }
+  })
+}
+
+export default {
+  private: {
+    collecting: false,
+    primaryText: "开始",
+    labelButtonText: "换类",
+    saveButtonText: "录段",
+    clearButtonText: "清空",
+    exportButtonText: "补发",
+    statusText: "未开始",
+    errorText: "",
+    labelIndex: 0,
+    labelName: "正手上手",
+    labelHint: "正手杀/吊/高远",
+    labelCode: "右手·正上",
+    savedCount: 0,
+    liveCount: 0,
+    phoneText: "ACC",
+    sessionDurationText: "00:00:00",
+    screenTitle: "羽毛球",
+    screenRight: "00:00:00",
+    screenLine1: "动作数据直发手机",
+    screenLine2: "录段后自动保存",
+    screenLine3: "没收到就点补发",
+    manualSegmentActive: false,
+    exportMode: false,
+    exportId: "",
+    exportIndex: 0,
+    exportTotal: 0,
+    exportChunks: [],
+    liveBarWidth: 8,
+    batchId: createBatchId(),
+    exportHint: "APK接收为主"
+  },
+
+  onInit() {
+    engine = createSwingEngine()
+    recorder = createCollectionRecorder()
+    ensurePhoneConnect()
+    this.applyLabel()
+    this.updateSessionSummary()
+    this.loadMeta()
+  },
+
+  onHide() {
+    if (this.collecting || this.manualSegmentActive) {
+      keepScreenAwake(true)
+      this.exportHint = "采集中, 已请求常亮"
+      return
+    }
+    this.stopCollect()
+  },
+
+  onDestroy() {
+    this.stopCollect()
+    keepScreenAwake(false)
+  },
+
+  applyLabel() {
+    var label = recorder.labels[this.labelIndex] || recorder.labels[0]
+    this.labelName = label.name
+    this.labelHint = label.hint
+    this.labelCode = HAND_NAME + "·" + label.short
+  },
+
+  nextLabel() {
+    if (this.exportMode) {
+      this.prevExportChunk()
+      return
+    }
+    this.labelIndex = (this.labelIndex + 1) % recorder.labels.length
+    this.applyLabel()
+    this.statusText = "已换类"
+    this.saveMeta()
+  },
+
+  toggleCollect() {
+    if (this.exportMode) {
+      this.nextExportChunk()
+      return
+    }
+    if (this.collecting) {
+      this.stopCollect()
+    } else {
+      this.startCollect()
+    }
+  },
+
+  startCollect() {
+    var self = this
+    this.errorText = ""
+    engine.reset()
+    recorder.reset()
+    this.collecting = true
+    this.primaryText = "暂停"
+    this.statusText = "采集中"
+    this.exportHint = "采集中保持亮屏"
+    keepScreenAwake(true)
+    this.startSessionTimer()
+    this.startGyro()
+    sensor.subscribeAccelerometer({
+      interval: "game",
+      callback: function (ret) {
+        self.handleSample(ret)
+      },
+      fail: function (msg, code) {
+        self.collecting = false
+        self.manualSegmentActive = false
+        resetManualSegmentState()
+        self.stopGyro()
+        self.stopSessionTimer()
+        keepScreenAwake(false)
+        self.primaryText = "重试"
+        self.statusText = "异常"
+        self.errorText = "传感器不可用 " + code
+        console.log("collector accelerometer fail", msg, code)
+      }
+    })
+  },
+
+  labelAction() {
+    if (this.exportMode) {
+      this.prevExportChunk()
+      return
+    }
+    this.nextLabel()
+  },
+
+  saveAction() {
+    if (this.exportMode) {
+      this.nextExportChunk()
+      return
+    }
+    this.toggleManualSegment()
+  },
+
+  clearAction() {
+    if (this.exportMode) {
+      this.exitExportMode()
+      return
+    }
+    this.clearData()
+  },
+
+  primaryAction() {
+    if (this.exportMode) {
+      this.nextExportChunk()
+      return
+    }
+    this.toggleCollect()
+  },
+
+  stopCollect() {
+    if (!this.collecting) {
+      this.stopSessionTimer()
+      this.stopGyro()
+      keepScreenAwake(false)
+      return
+    }
+    if (this.manualSegmentActive) {
+      this.finishManualSegment()
+    }
+    try {
+      sensor.unsubscribeAccelerometer()
+    } catch (err) {
+      console.log("collector unsubscribe failed", err)
+    }
+    this.collecting = false
+    this.primaryText = "继续"
+    this.statusText = "已暂停"
+    keepScreenAwake(false)
+    this.stopSessionTimer()
+    this.stopGyro()
+    this.updateSessionSummary()
+    this.exportHint = "暂停时可返回"
+  },
+
+  startGyro() {
+    var self = this
+    latestGyro = null
+    gyroAvailable = false
+    this.phoneText = "ACC"
+    if (typeof sensor.subscribeGyroscope !== "function") {
+      this.exportHint = "陀螺仪接口未开放"
+      return
+    }
+    try {
+      sensor.subscribeGyroscope({
+        interval: "game",
+        callback: function (ret) {
+          latestGyro = {
+            x: ret.x || 0,
+            y: ret.y || 0,
+            z: ret.z || 0,
+            t: Date.now()
+          }
+          gyroAvailable = true
+          self.phoneText = "A+G"
+        },
+        fail: function (msg, code) {
+          self.phoneText = "ACC"
+          console.log("collector gyroscope fail", msg, code)
+        }
+      })
+    } catch (err) {
+      this.phoneText = "ACC"
+      console.log("collector gyroscope start failed", err)
+    }
+  },
+
+  stopGyro() {
+    if (typeof sensor.unsubscribeGyroscope === "function") {
+      try {
+        sensor.unsubscribeGyroscope()
+      } catch (err) {
+        console.log("collector unsubscribe gyroscope failed", err)
+      }
+    }
+  },
+
+  startSessionTimer() {
+    var self = this
+    this.stopSessionTimer()
+    sessionStartedAt = Date.now()
+    this.updateSessionSummary()
+    sessionTimer = setInterval(function () {
+      self.updateSessionSummary()
+    }, 1000)
+  },
+
+  stopSessionTimer() {
+    if (!sessionTimer) return
+    clearInterval(sessionTimer)
+    sessionTimer = null
+  },
+
+  updateSessionSummary() {
+    if (this.exportMode) return
+    var seconds = sessionStartedAt ? Math.round((Date.now() - sessionStartedAt) / 1000) : 0
+    this.sessionDurationText = formatDuration(seconds)
+    this.screenTitle = "羽毛球"
+    this.screenRight = this.sessionDurationText
+    this.screenLine1 = "动作数据直发手机"
+    this.screenLine2 = "本地文件同步备份"
+    this.screenLine3 = "没收到就点补发"
+  },
+
+  handleSample(ret) {
+    var now = Date.now()
+    var sample = {
+      x: ret.x,
+      y: ret.y,
+      z: ret.z,
+      t: now
+    }
+    recorder.pushSample(sample)
+    if (this.manualSegmentActive) {
+      appendManualSegmentSample(sample)
+      if (manualSegmentSamples.length >= MANUAL_SEGMENT_CHUNK_SIZE) {
+        this.flushManualSegmentChunk()
+      }
+    }
+
+    engine.push(sample)
+
+    if (now - lastUiAt > 160) {
+      lastUiAt = now
+      this.liveCount = this.manualSegmentActive ? manualSegmentSampleCount : recorder.getLiveSize()
+      this.liveBarWidth = barWidth(this.liveCount, LIVE_BAR_MAX)
+      if (this.manualSegmentActive) {
+        this.statusText = "录段中"
+        this.exportHint = "样本 " + manualSegmentSampleCount + " 点结束才停"
+      }
+    }
+  },
+
+  toggleManualSegment() {
+    if (this.manualSegmentActive) {
+      this.finishManualSegment()
+      return
+    }
+    if (!this.collecting) {
+      this.startCollect()
+    }
+    resetManualSegmentState()
+    manualSegmentId = createSegmentId(this.batchId)
+    manualSegmentLabel = recorder.labels[this.labelIndex] || recorder.labels[0]
+    manualSegmentStats = createManualStats()
+    this.manualSegmentActive = true
+    this.saveButtonText = "结束"
+    this.statusText = "录段中"
+    this.errorText = ""
+    this.liveCount = 0
+    this.liveBarWidth = 8
+    this.exportHint = "一直记录, 点结束才停"
+  },
+
+  saveRecord(event) {
+    var self = this
+    var label = recorder.labels[this.labelIndex] || recorder.labels[0]
+    var record = recorder.createRecord(event, label.id, {
+      batchId: this.batchId,
+      hand: HAND,
+      handName: HAND_NAME,
+      sampleRateHint: "game"
+    })
+    var line = JSON.stringify(record) + "\n"
+
+    file.writeText({
+      uri: DATA_URI,
+      text: line,
+      append: true,
+      success: function () {
+        sendDataToPhone(line)
+        self.savedCount += 1
+        self.liveCount = recorder.getLiveSize()
+        self.liveBarWidth = barWidth(self.liveCount, LIVE_BAR_MAX)
+        self.statusText = "已保存"
+        self.exportHint = label.name + " #" + self.savedCount
+        self.errorText = ""
+        self.saveMeta()
+        try {
+          vibrator.vibrate({
+            mode: "short"
+          })
+        } catch (err) {
+          console.log("collector vibrate failed", err)
+        }
+      },
+      fail: function (data, code) {
+        sendDataToPhone(line)
+        self.statusText = "写入失败"
+        self.errorText = "文件失败 " + code
+        console.log("collector write failed", data, code)
+      }
+    })
+  },
+
+  finishManualSegment() {
+    if (!this.manualSegmentActive) return
+    this.manualSegmentActive = false
+    this.saveButtonText = "录段"
+    if (manualSegmentSampleCount < 8) {
+      resetManualSegmentState()
+      this.statusText = "太短"
+      this.errorText = "录段太短"
+      this.exportHint = "重新点录段"
+      return
+    }
+    this.flushManualSegmentChunk()
+    this.saveManualRecord(buildManualSegmentEventFromStats(manualSegmentStats))
+  },
+
+  createManualSegmentBase(label) {
+    return {
+      v: 2,
+      id: manualSegmentId,
+      batchId: this.batchId,
+      hand: HAND,
+      handName: HAND_NAME,
+      label: label.id,
+      labelName: label.name,
+      bucket: label.bucket,
+      sampleRateHint: "game",
+      sensors: {
+        accelerometer: true,
+        gyroscope: !!gyroAvailable
+      },
+      captureMode: "manual_segment_stream",
+      segment: {
+        splitPolicy: "none",
+        swingCountHint: 0,
+        note: "user_count_later",
+        storage: "chunked"
+      },
+      scale: MANUAL_SCALE,
+      gyroScale: MANUAL_SCALE,
+      axes: "dt_ms,x,y,z,gx,gy,gz"
+    }
+  },
+
+  attachPhysio(record) {
+    return record
+  },
+
+  flushManualSegmentChunk() {
+    if (!manualSegmentSamples.length || !manualSegmentId) return
+    var label = manualSegmentLabel || recorder.labels[this.labelIndex] || recorder.labels[0]
+    var chunkSamples = manualSegmentSamples
+    var chunkOffset = manualSegmentSampleCount - chunkSamples.length
+    var text = ""
+
+    manualSegmentSamples = []
+    if (!manualSegmentStarted) {
+      var startRecord = this.createManualSegmentBase(label)
+      startRecord.type = "segment_start"
+      startRecord.ts = manualSegmentStats && manualSegmentStats.startAt ? manualSegmentStats.startAt : Date.now()
+      startRecord.sampleCount = 0
+      text += JSON.stringify(this.attachPhysio(startRecord)) + "\n"
+      manualSegmentStarted = true
+    }
+
+    manualSegmentChunkIndex += 1
+    text += JSON.stringify({
+      v: 2,
+      type: "segment_chunk",
+      id: manualSegmentId,
+      batchId: this.batchId,
+      ts: Date.now(),
+      chunkIndex: manualSegmentChunkIndex,
+      sampleOffset: chunkOffset,
+      sampleCount: chunkSamples.length,
+      scale: MANUAL_SCALE,
+      gyroScale: MANUAL_SCALE,
+      axes: "dt_ms,x,y,z,gx,gy,gz",
+      samples: chunkSamples
+    }) + "\n"
+
+    var self = this
+    enqueueDataWrite(text, null, function (data, code) {
+      self.statusText = "写入失败"
+      self.errorText = "分块失败 " + code
+      console.log("collector manual chunk write failed", data, code)
+    })
+  },
+
+  saveManualRecord(event) {
+    var self = this
+    var label = manualSegmentLabel || recorder.labels[this.labelIndex] || recorder.labels[0]
+    var record = this.createManualSegmentBase(label)
+    record.type = "segment_end"
+    record.ts = Date.now()
+    record.event = event
+    record.sampleCount = manualSegmentSampleCount
+    record.chunkCount = manualSegmentChunkIndex
+    record = this.attachPhysio(record)
+    var line = JSON.stringify(record) + "\n"
+    var finalSampleCount = manualSegmentSampleCount
+    var finalChunkCount = manualSegmentChunkIndex
+
+    this.statusText = "保存中"
+    this.exportHint = "写入 " + finalSampleCount + " 样本"
+    enqueueDataWrite(
+      line,
+      function () {
+        self.savedCount += 1
+        self.liveCount = finalSampleCount
+        self.liveBarWidth = barWidth(self.liveCount, LIVE_BAR_MAX)
+        self.statusText = manualWriteFailed ? "部分失败" : "已保存"
+        self.exportHint = label.name + " 整段 #" + self.savedCount + " " + finalSampleCount + "点/" + finalChunkCount + "块"
+        self.errorText = manualWriteFailed ? "有分块写入失败" : ""
+        self.saveMeta()
+        resetManualSegmentState()
+        try {
+          vibrator.vibrate({
+            mode: "short"
+          })
+        } catch (err) {
+          console.log("collector manual vibrate failed", err)
+        }
+      },
+      function (data, code) {
+        self.statusText = "写入失败"
+        self.errorText = "文件失败 " + code
+        resetManualSegmentState()
+        console.log("collector manual write failed", data, code)
+      }
+    )
+  },
+
+  clearData() {
+    var self = this
+    this.stopCollect()
+    this.manualSegmentActive = false
+    this.saveButtonText = "录段"
+    resetManualSegmentState()
+    this.savedCount = 0
+    this.liveCount = 0
+    this.liveBarWidth = 8
+    this.batchId = createBatchId()
+    this.statusText = "已清空"
+    this.exportHint = "新批次已建立"
+    this.errorText = ""
+    this.updateSessionSummary()
+    file.delete({
+      uri: DATA_URI,
+      complete: function () {
+        self.saveMeta()
+      }
+    })
+  },
+
+  enterExportMode(chunks, exportId) {
+    this.exportMode = true
+    this.exportChunks = chunks || []
+    this.exportId = exportId || createExportId()
+    this.exportTotal = this.exportChunks.length
+    this.exportIndex = 0
+    this.labelButtonText = "上段"
+    this.saveButtonText = "下段"
+    this.clearButtonText = "退出"
+    this.exportButtonText = "重导"
+    this.primaryText = "下段"
+    this.statusText = "屏幕码"
+    this.labelName = "补发码"
+    this.labelHint = "拍照发我"
+    this.showExportChunk()
+  },
+
+  exitExportMode() {
+    this.exportMode = false
+    this.exportChunks = []
+    this.exportId = ""
+    this.exportIndex = 0
+    this.exportTotal = 0
+    this.labelButtonText = "换类"
+    this.saveButtonText = "录段"
+    this.clearButtonText = "清空"
+    this.exportButtonText = "补发"
+    this.primaryText = this.collecting ? "暂停" : "开始"
+    this.statusText = this.collecting ? "采集中" : "未开始"
+    this.errorText = ""
+    this.applyLabel()
+    this.updateSessionSummary()
+    this.exportHint = "APK接收为主"
+  },
+
+  showExportChunk() {
+    var chunk = this.exportChunks[this.exportIndex] || ""
+    var indexText = (this.exportIndex + 1) + "/" + this.exportTotal
+    this.labelCode = indexText
+    this.screenTitle = this.exportId
+    this.screenRight = indexText
+    this.screenLine1 = chunk.slice(0, 16)
+    this.screenLine2 = chunk.slice(16, 32)
+    this.screenLine3 = chunk.slice(32, 48)
+    this.exportHint = "拍照发我 " + this.exportId + " " + indexText
+  },
+
+  nextExportChunk() {
+    if (!this.exportMode || !this.exportTotal) return
+    this.exportIndex = (this.exportIndex + 1) % this.exportTotal
+    this.showExportChunk()
+  },
+
+  prevExportChunk() {
+    if (!this.exportMode || !this.exportTotal) return
+    this.exportIndex = (this.exportIndex + this.exportTotal - 1) % this.exportTotal
+    this.showExportChunk()
+  },
+
+  exportData() {
+    var self = this
+    if (this.exportMode) {
+      this.exportMode = false
+      this.exportChunks = []
+    }
+    if (this.manualSegmentActive) {
+      this.statusText = "先结束"
+      this.errorText = "先点结束"
+      this.exportHint = "保存整段后再补发"
+      return
+    }
+    if (!this.savedCount) {
+      this.statusText = "无文件"
+      this.errorText = this.liveCount ? "先点录段再点结束" : "先采一段"
+      this.exportHint = "已存变成1后再补发"
+      return
+    }
+    this.stopCollect()
+    this.statusText = "补发中"
+    this.errorText = ""
+    this.exportHint = "正在发给手机APK"
+
+    file.readText({
+      uri: DATA_URI,
+      success: function (data) {
+        var text = data && data.text ? data.text : ""
+        if (!text) {
+          self.statusText = "无数据"
+          self.errorText = "先采几拍"
+          self.exportHint = "没有可补发文件"
+          return
+        }
+
+        sendDataToPhone(text)
+
+        self.statusText = "已补发"
+        self.exportHint = "看手机记录/文件大小"
+        try {
+          vibrator.vibrate({
+            mode: "short"
+          })
+        } catch (err) {
+          console.log("collector export vibrate failed", err)
+        }
+      },
+      fail: function (data, code) {
+        if (!self.savedCount) {
+          self.statusText = "无文件"
+          self.errorText = "先点录段再点结束"
+          self.exportHint = "已存变成1后再补发"
+        } else {
+          self.statusText = "补发失败"
+          self.errorText = "读文件失败 " + code
+          self.exportHint = "先别清空"
+        }
+        console.log("collector export read failed", data, code)
+      }
+    })
+  },
+
+  goBack() {
+    this.stopCollect()
+    router.back()
+  },
+
+  loadMeta() {
+    var self = this
+    storage.get({
+      key: META_KEY,
+      default: "",
+      success: function (data) {
+        var meta = safeParseMeta(data)
+        if (!meta) {
+          self.saveMeta()
+          return
+        }
+        self.savedCount = meta.savedCount || 0
+        self.batchId = meta.batchId || self.batchId
+        self.labelIndex = meta.labelIndex || 0
+        self.applyLabel()
+      },
+      fail: function (data, code) {
+        console.log("collector load meta failed", data, code)
+      }
+    })
+  },
+
+  saveMeta() {
+    storage.set({
+      key: META_KEY,
+      value: JSON.stringify({
+        savedCount: this.savedCount,
+        batchId: this.batchId,
+        labelIndex: this.labelIndex
+      }),
+      fail: function (data, code) {
+        console.log("collector save meta failed", data, code)
+      }
+    })
+  }
+}
+</script>
+
+<style>
+.page {
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  padding-left: 7px;
+  padding-right: 7px;
+  padding-top: 5px;
+  background-color: #05070c;
+}
+
+.topbar {
+  width: 178px;
+  height: 23px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.brand {
+  font-size: 17px;
+  font-weight: bold;
+  color: #ffffff;
+}
+
+.state {
+  width: 70px;
+  font-size: 12px;
+  color: #5eead4;
+  text-align: right;
+  lines: 1;
+}
+
+.label-panel {
+  width: 178px;
+  height: 68px;
+  margin-top: 2px;
+  padding-top: 5px;
+  border-radius: 6px;
+  background-color: #0d1320;
+  flex-direction: column;
+  align-items: center;
+}
+
+.label-name {
+  width: 120px;
+  height: 28px;
+  font-size: 24px;
+  font-weight: bold;
+  color: #ffffff;
+  text-align: center;
+  lines: 1;
+}
+
+.label-hint {
+  width: 150px;
+  height: 13px;
+  margin-top: 1px;
+  font-size: 10px;
+  color: #8ea0b8;
+  text-align: center;
+  lines: 1;
+}
+
+.label-code {
+  width: 64px;
+  height: 17px;
+  margin-top: 3px;
+  border-radius: 5px;
+  background-color: #243147;
+  color: #5eead4;
+  font-size: 12px;
+  font-weight: bold;
+  text-align: center;
+}
+
+.stats-row {
+  width: 178px;
+  height: 38px;
+  margin-top: 4px;
+  flex-direction: row;
+  justify-content: flex-start;
+  padding-left: 13px;
+}
+
+.stat-card {
+  width: 45px;
+  height: 38px;
+  margin-right: 8px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  border-radius: 5px;
+  background-color: #101827;
+}
+
+.stat-value {
+  width: 42px;
+  font-size: 18px;
+  font-weight: bold;
+  color: #ffffff;
+  text-align: center;
+  lines: 1;
+}
+
+.hr-value {
+  font-size: 16px;
+}
+
+.stat-label {
+  font-size: 10px;
+  color: #8ea0b8;
+  text-align: center;
+}
+
+.file-panel {
+  width: 178px;
+  height: 38px;
+  margin-top: 4px;
+  padding-left: 7px;
+  padding-right: 7px;
+  padding-top: 4px;
+  flex-direction: column;
+  align-items: center;
+  border-radius: 5px;
+  background-color: #0b101a;
+}
+
+.file-head {
+  width: 164px;
+  height: 14px;
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.file-label {
+  width: 58px;
+  font-size: 11px;
+  color: #8ea0b8;
+}
+
+.file-value {
+  width: 90px;
+  font-size: 13px;
+  font-weight: bold;
+  color: #ffffff;
+  text-align: right;
+  lines: 1;
+}
+
+.live-track {
+  width: 144px;
+  height: 4px;
+  margin-top: 3px;
+  border-radius: 2px;
+  background-color: #1c2838;
+}
+
+.live-fill {
+  height: 4px;
+  border-radius: 2px;
+  background-color: #f6c453;
+}
+
+.hint {
+  width: 164px;
+  margin-top: 2px;
+  font-size: 9px;
+  color: #6f8198;
+  lines: 1;
+  text-align: center;
+}
+
+.session-panel {
+  width: 178px;
+  height: 50px;
+  margin-top: 4px;
+  padding-left: 7px;
+  padding-right: 7px;
+  padding-top: 4px;
+  border-radius: 5px;
+  background-color: #0d1320;
+  flex-direction: column;
+}
+
+.session-head {
+  width: 164px;
+  height: 14px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.session-title {
+  width: 88px;
+  font-size: 12px;
+  font-weight: bold;
+  color: #ffffff;
+  lines: 1;
+}
+
+.session-time {
+  width: 72px;
+  font-size: 13px;
+  font-weight: bold;
+  color: #e6eef8;
+  text-align: right;
+  lines: 1;
+}
+
+.screen-line {
+  width: 164px;
+  height: 11px;
+  font-size: 10px;
+  font-weight: bold;
+  color: #ffffff;
+  text-align: center;
+  lines: 1;
+}
+
+.dim-line {
+  color: #8ea0b8;
+}
+
+.error {
+  height: 9px;
+  margin-top: 1px;
+  font-size: 8px;
+  color: #ff7b72;
+  text-align: center;
+  lines: 1;
+}
+
+.actions {
+  width: 178px;
+  height: 28px;
+  margin-top: 2px;
+  flex-direction: row;
+  justify-content: flex-start;
+  padding-left: 2px;
+  align-items: center;
+}
+
+.label-btn {
+  width: 31px;
+  height: 27px;
+  margin-right: 2px;
+  border-radius: 5px;
+  background-color: #243147;
+  color: #e6eef8;
+  font-size: 12px;
+  font-weight: bold;
+}
+
+.primary-btn {
+  width: 40px;
+  height: 27px;
+  border-radius: 5px;
+  background-color: #5eead4;
+  color: #061018;
+  font-size: 13px;
+  font-weight: bold;
+}
+
+.small-btn {
+  width: 31px;
+  height: 27px;
+  margin-right: 2px;
+  border-radius: 5px;
+  background-color: #1c2838;
+  color: #e6eef8;
+  font-size: 12px;
+  font-weight: bold;
+}
+</style>

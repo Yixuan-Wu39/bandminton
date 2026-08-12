@@ -1,0 +1,424 @@
+<template>
+  <div class="page">
+    <div class="topbar">
+      <text class="brand">Bandminton</text>
+      <text class="state">本场画像</text>
+    </div>
+
+    <div class="hero-panel">
+      <div class="hero-copy">
+        <text class="hero-kicker">主打法倾向</text>
+        <text class="hero-name">{{ primaryStyleName }}</text>
+        <text class="hero-motto">{{ primaryMotto }}</text>
+      </div>
+    </div>
+
+    <div class="style-panel">
+      <div class="style-row">
+        <text class="style-label">拉吊突击</text>
+        <div class="style-track"><div class="style-fill-control" style="width: {{ controlWidth }}px;"></div></div>
+        <text class="style-value">{{ controlPct }}</text>
+      </div>
+      <div class="style-row">
+        <text class="style-label">暴力进攻</text>
+        <div class="style-track"><div class="style-fill-power" style="width: {{ powerWidth }}px;"></div></div>
+        <text class="style-value">{{ powerPct }}</text>
+      </div>
+      <div class="style-row">
+        <text class="style-label">防守反击</text>
+        <div class="style-track"><div class="style-fill-counter" style="width: {{ counterWidth }}px;"></div></div>
+        <text class="style-value">{{ counterPct }}</text>
+      </div>
+    </div>
+
+    <div class="structure-panel">
+      <div class="structure-row">
+        <text class="structure-item forehand-overhead">正上 {{ forehandOverheadPct }}</text>
+        <text class="structure-item backhand-overhead">反上 {{ backhandOverheadPct }}</text>
+      </div>
+      <div class="structure-row">
+        <text class="structure-item forehand-underhand">正下 {{ forehandUnderhandPct }}</text>
+        <text class="structure-item backhand-underhand">反下 {{ backhandUnderhandPct }}</text>
+      </div>
+    </div>
+
+    <div class="evidence-panel">
+      <text class="evidence-title">画像依据</text>
+      <text class="evidence-line">{{ evidence1 }}</text>
+      <text class="evidence-line">{{ evidence2 }}</text>
+      <text class="evidence-line">{{ evidence3 }}</text>
+    </div>
+
+    <text class="meta">{{ sessionMeta }}</text>
+    <text class="balance" style="height: {{ balanceHeight }}px;">{{ balanceHint }}</text>
+    <text class="error" style="height: {{ errorHeight }}px;">{{ errorText }}</text>
+
+    <div class="actions">
+      <input class="back-btn" type="button" value="返回" onclick="goBack">
+    </div>
+  </div>
+</template>
+
+<script>
+import storage from "@system.storage"
+import router from "@system.router"
+
+var STYLE_PROFILE_KEY = "bandminton.lastStyleProfile.v1"
+var STYLE_BAR_MAX = 100
+
+function safeParse(value) {
+  if (!value || typeof value !== "string") return null
+  try {
+    return JSON.parse(value)
+  } catch (err) {
+    return null
+  }
+}
+
+function percentText(value) {
+  return String(Math.max(0, Math.min(100, Math.round(value || 0)))) + "%"
+}
+
+function barWidth(value) {
+  return Math.max(2, Math.min(STYLE_BAR_MAX, Math.round((value || 0) * STYLE_BAR_MAX / 100)))
+}
+
+function visibleEvidence(evidence, valid) {
+  var output = []
+  var i = 0
+  for (i = 0; i < evidence.length; i += 1) {
+    if (evidence[i] && evidence[i].indexOf("基线") === -1) output.push(evidence[i])
+  }
+  if (!output.length) output.push("本场识别到 " + valid + " 次有效挥拍")
+  if (output.length < 2) output.push("本场动作已独立统计")
+  return output
+}
+
+export default {
+  private: {
+    primaryStyleName: "本场未形成有效倾向",
+    primaryMotto: "完成挥拍后生成画像",
+    controlPct: "33%",
+    powerPct: "33%",
+    counterPct: "34%",
+    controlWidth: 33,
+    powerWidth: 33,
+    counterWidth: 34,
+    forehandOverheadPct: "0%",
+    backhandOverheadPct: "0%",
+    forehandUnderhandPct: "0%",
+    backhandUnderhandPct: "0%",
+    evidence1: "未检测到有效挥拍",
+    evidence2: "本场动作已独立统计",
+    evidence3: "",
+    sessionMeta: "本场 0 拍",
+    balanceHint: "",
+    balanceHeight: 0,
+    errorText: "",
+    errorHeight: 0
+  },
+
+  onShow() {
+    this.loadProfile()
+  },
+
+  loadProfile() {
+    var self = this
+    storage.get({
+      key: STYLE_PROFILE_KEY,
+      default: "",
+      success: function (data) {
+        var profile = safeParse(data)
+        if (!profile) {
+          self.errorText = "未读取到本场结果"
+          self.errorHeight = 9
+          return
+        }
+        self.applyProfile(profile)
+      },
+      fail: function (data, code) {
+        self.errorText = "读取结果失败 " + code
+        self.errorHeight = 9
+        console.log("load style profile failed", data, code)
+      }
+    })
+  },
+
+  applyProfile(profile) {
+    var shares = profile.shares || {}
+    var actions = profile.actionDistribution || {}
+    var evidence = profile.evidence || []
+    var valid = profile.validSwingCount || 0
+    var displayEvidence = visibleEvidence(evidence, valid)
+
+    this.primaryStyleName = profile.primaryStyleName || "本场未形成有效倾向"
+    this.primaryMotto = this.mottoForStyle(profile.primaryStyle)
+    this.controlPct = percentText(shares.controlAttackPct)
+    this.powerPct = percentText(shares.powerAttackPct)
+    this.counterPct = percentText(shares.counterAttackPct)
+    this.controlWidth = barWidth(shares.controlAttackPct)
+    this.powerWidth = barWidth(shares.powerAttackPct)
+    this.counterWidth = barWidth(shares.counterAttackPct)
+    this.forehandOverheadPct = percentText(actions.forehandOverheadPct)
+    this.backhandOverheadPct = percentText(actions.backhandOverheadPct)
+    this.forehandUnderhandPct = percentText(actions.forehandUnderhandPct)
+    this.backhandUnderhandPct = percentText(actions.backhandUnderhandPct)
+    this.evidence1 = displayEvidence[0]
+    this.evidence2 = displayEvidence[1]
+    this.evidence3 = displayEvidence[2] || ""
+    this.sessionMeta = "本场 " + valid + " 拍"
+    this.balanceHint = profile.balanceHint || ""
+    this.balanceHeight = this.balanceHint ? 10 : 0
+    this.errorText = ""
+    this.errorHeight = 0
+  },
+
+  mottoForStyle(style) {
+    if (style === "control_attack") return "点石成金"
+    if (style === "power_attack") return "扬名立万"
+    if (style === "counter_attack") return "移动长城"
+    return "完成挥拍后生成画像"
+  },
+
+  goBack() {
+    router.back()
+  }
+}
+</script>
+
+<style>
+.page {
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  padding-left: 7px;
+  padding-right: 7px;
+  padding-top: 6px;
+  background-color: #05070c;
+}
+
+.topbar {
+  width: 178px;
+  height: 19px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.brand {
+  height: 19px;
+  font-size: 16px;
+  font-weight: bold;
+  color: #ffffff;
+}
+
+.state {
+  height: 14px;
+  font-size: 12px;
+  color: #5eead4;
+  text-align: right;
+}
+
+.hero-panel {
+  width: 178px;
+  height: 52px;
+  margin-top: 1px;
+  padding-left: 8px;
+  padding-right: 8px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  border-radius: 6px;
+  background-color: #101827;
+}
+
+.hero-copy {
+  width: 162px;
+  height: 50px;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.hero-kicker {
+  height: 10px;
+  font-size: 9px;
+  color: #8ea0b8;
+  lines: 1;
+}
+
+.hero-name {
+  margin-top: 1px;
+  height: 24px;
+  font-size: 20px;
+  font-weight: bold;
+  color: #ffffff;
+  lines: 1;
+}
+
+.hero-motto {
+  margin-top: 2px;
+  height: 13px;
+  font-size: 11px;
+  color: #5eead4;
+  lines: 1;
+}
+
+.style-panel {
+  width: 178px;
+  height: 50px;
+  margin-top: 1px;
+  padding-left: 7px;
+  padding-right: 7px;
+  padding-top: 4px;
+  flex-direction: column;
+  border-radius: 5px;
+  background-color: #0b101a;
+}
+
+.style-row {
+  width: 164px;
+  height: 15px;
+  flex-direction: row;
+  align-items: center;
+}
+
+.style-label {
+  width: 42px;
+  height: 13px;
+  font-size: 10px;
+  color: #dce6f4;
+  lines: 1;
+}
+
+.style-track {
+  width: 95px;
+  height: 5px;
+  border-radius: 3px;
+  background-color: #1c2838;
+}
+
+.style-fill-control,
+.style-fill-power,
+.style-fill-counter {
+  height: 5px;
+  border-radius: 3px;
+}
+
+.style-fill-control { background-color: #39c8ff; }
+.style-fill-power { background-color: #ff7b72; }
+.style-fill-counter { background-color: #f6c453; }
+
+.style-value {
+  width: 24px;
+  height: 13px;
+  margin-left: 3px;
+  font-size: 10px;
+  color: #ffffff;
+  text-align: right;
+  lines: 1;
+}
+
+.structure-panel {
+  width: 178px;
+  height: 29px;
+  margin-top: 1px;
+  padding-left: 7px;
+  padding-right: 7px;
+  padding-top: 2px;
+  flex-direction: column;
+  border-radius: 5px;
+  background-color: #0d1320;
+}
+
+.structure-row {
+  width: 164px;
+  height: 13px;
+  flex-direction: row;
+  align-items: center;
+}
+
+.structure-item {
+  width: 82px;
+  height: 12px;
+  font-size: 10px;
+  lines: 1;
+}
+
+.forehand-overhead { color: #39c8ff; }
+.backhand-overhead { color: #38d996; }
+.forehand-underhand { color: #f6c453; }
+.backhand-underhand { color: #ff7b72; }
+
+.evidence-panel {
+  width: 178px;
+  height: 50px;
+  margin-top: 1px;
+  padding-left: 7px;
+  padding-right: 7px;
+  padding-top: 2px;
+  flex-direction: column;
+  border-radius: 5px;
+  background-color: #0b101a;
+}
+
+.evidence-title {
+  height: 11px;
+  font-size: 9px;
+  color: #8ea0b8;
+  lines: 1;
+}
+
+.evidence-line {
+  height: 11px;
+  margin-top: 1px;
+  font-size: 9px;
+  color: #dce6f4;
+  lines: 1;
+}
+
+.meta {
+  width: 178px;
+  height: 11px;
+  margin-top: 1px;
+  font-size: 9px;
+  color: #8ea0b8;
+  text-align: center;
+  lines: 1;
+}
+
+.balance {
+  width: 178px;
+  height: 10px;
+  font-size: 8px;
+  color: #5eead4;
+  text-align: center;
+  lines: 1;
+}
+
+.error {
+  width: 178px;
+  height: 9px;
+  font-size: 8px;
+  color: #ff7b72;
+  text-align: center;
+  lines: 1;
+}
+
+.actions {
+  width: 178px;
+  height: 28px;
+  flex-direction: row;
+  justify-content: center;
+  align-items: center;
+}
+
+.back-btn {
+  width: 96px;
+  height: 27px;
+  border-radius: 5px;
+  background-color: #5eead4;
+  color: #061018;
+  font-size: 15px;
+  font-weight: bold;
+}
+</style>

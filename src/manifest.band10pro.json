@@ -1,0 +1,28 @@
+{
+  "package": "com.codex.bandminton.band10pro",
+  "name": "BMT 10 Pro",
+  "versionName": "0.4.0",
+  "versionCode": 14,
+  "minAPILevel": 2,
+  "minPlatformVersion": 1200,
+  "icon": "/common/logo.png",
+  "deviceTypeList": ["watch"],
+  "features": [
+    { "name": "system.router" },
+    { "name": "system.sensor" },
+    { "name": "system.storage" },
+    { "name": "system.brightness" }
+  ],
+  "config": {
+    "logLevel": "warn",
+    "designWidth": 192
+  },
+  "display": { "backgroundColor": "#05070c" },
+  "router": {
+    "entry": "pages/index",
+    "pages": {
+      "pages/index": { "component": "index" },
+      "pages/result": { "component": "result" }
+    }
+  }
+}

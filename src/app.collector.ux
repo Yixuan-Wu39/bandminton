@@ -1,0 +1,10 @@
+<script>
+export default {
+  onCreate() {
+    console.log("Bandminton collector app created")
+  },
+  onDestroy() {
+    console.log("Bandminton collector app destroyed")
+  }
+}
+</script>

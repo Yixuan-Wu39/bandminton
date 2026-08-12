@@ -1,0 +1,718 @@
+<template>
+  <div class="page">
+    <div class="topbar">
+      <text class="brand">Bandminton</text>
+      <text class="state">{{ statusText }}</text>
+    </div>
+
+    <div class="score-panel">
+      <text class="score">{{ score }}</text>
+      <text class="score-label">挥拍指数</text>
+      <div class="score-track">
+        <div class="score-fill" style="width: {{ scoreBarWidth }}px;"></div>
+      </div>
+      <text class="grade">{{ actionSummary }}</text>
+    </div>
+
+    <div class="stats-row">
+      <div class="stat-card">
+        <text class="stat-value">{{ count }}</text>
+        <text class="stat-label">次数</text>
+      </div>
+      <div class="stat-card">
+        <text class="stat-value">{{ overheadPct }}</text>
+        <text class="stat-label">上手</text>
+      </div>
+    </div>
+
+    <div class="zone-panel">
+      <div class="zone-head">
+        <text class="zone-title">击球占比</text>
+        <text class="zone-total">{{ recognizedCount }}拍</text>
+      </div>
+      <div class="zone-row">
+        <text class="zone-label">正手上手</text>
+        <div class="zone-track"><div class="zone-fill-forehand-overhead" style="width: {{ forehandOverheadWidth }}px;"></div></div>
+        <text class="zone-value">{{ forehandOverheadPct }}</text>
+      </div>
+      <div class="zone-row">
+        <text class="zone-label">反手上手</text>
+        <div class="zone-track"><div class="zone-fill-backhand-overhead" style="width: {{ backhandOverheadWidth }}px;"></div></div>
+        <text class="zone-value">{{ backhandOverheadPct }}</text>
+      </div>
+      <div class="zone-row">
+        <text class="zone-label">正手下手</text>
+        <div class="zone-track"><div class="zone-fill-forehand-underhand" style="width: {{ forehandUnderhandWidth }}px;"></div></div>
+        <text class="zone-value">{{ forehandUnderhandPct }}</text>
+      </div>
+      <div class="zone-row">
+        <text class="zone-label">反手下手</text>
+        <div class="zone-track"><div class="zone-fill-backhand-underhand" style="width: {{ backhandUnderhandWidth }}px;"></div></div>
+        <text class="zone-value">{{ backhandUnderhandPct }}</text>
+      </div>
+    </div>
+
+    <text class="error">{{ errorText }}</text>
+
+    <div class="actions">
+      <input class="primary-btn" type="button" value="{{ primaryText }}" onclick="toggleRun">
+      <input class="ghost-btn" type="button" value="结束" onclick="endSession">
+    </div>
+  </div>
+</template>
+
+<script>
+import sensor from "@system.sensor"
+import storage from "@system.storage"
+import brightness from "@system.brightness"
+import router from "@system.router"
+import createTrajectoryRecognizer from "../../common/trajectoryRecognizer"
+import trajectoryModel from "../../common/trajectoryModel"
+import createStyleTracker from "../../common/styleAnalyzer"
+import createStyleProfileTracker from "../../common/styleProfile"
+
+var BEST_KEY = "bandminton.bestScore"
+var STYLE_PROFILE_KEY = "bandminton.lastStyleProfile.v1"
+var STRENGTH_BASELINE_KEY = "bandminton.styleBaseline.v1"
+var SCORE_BAR_MAX = 128
+var ZONE_BAR_MAX = 80
+var KEEP_SCREEN_DURING_SESSION = true
+var engine = null
+var styleTracker = null
+var styleProfileTracker = null
+
+function toInt(value) {
+  var parsed = parseInt(value, 10)
+  if (isNaN(parsed)) return 0
+  return parsed
+}
+
+function safeFixed(value, decimals) {
+  if (typeof value !== "number") return "0.00"
+  return value.toFixed(decimals)
+}
+
+function barWidth(value, maxWidth) {
+  var normalized = Math.max(0, Math.min(99, value || 0))
+  return Math.max(8, Math.min(maxWidth, Math.round((normalized / 99) * maxWidth)))
+}
+
+function zoneBarWidth(value) {
+  var normalized = Math.max(0, Math.min(100, value || 0))
+  return Math.min(ZONE_BAR_MAX, Math.round((normalized / 100) * ZONE_BAR_MAX))
+}
+
+function keepScreenAwake(enabled) {
+  if (!KEEP_SCREEN_DURING_SESSION) return
+  if (!brightness || typeof brightness.setKeepScreenOn !== "function") return
+  try {
+    brightness.setKeepScreenOn({
+      keepScreenOn: !!enabled,
+      fail: function (data, code) {
+        console.log("main keep screen failed", data, code)
+      }
+    })
+  } catch (err) {
+    console.log("main keep screen error", err)
+  }
+}
+
+function safeJsonParse(value, fallback) {
+  if (!value || typeof value !== "string") return fallback
+  try {
+    return JSON.parse(value)
+  } catch (err) {
+    return fallback
+  }
+}
+
+function profileForStorage(profile) {
+  return {
+    version: profile.version,
+    sessionStartedAt: profile.sessionStartedAt,
+    sessionEndedAt: profile.sessionEndedAt,
+    validSwingCount: profile.validSwingCount,
+    unknownCount: profile.unknownCount,
+    totalCandidateCount: profile.totalCandidateCount,
+    usedPersonalBaseline: profile.usedPersonalBaseline,
+    rawScores: profile.rawScores,
+    shares: profile.shares,
+    primaryStyle: profile.primaryStyle,
+    primaryStyleName: profile.primaryStyleName,
+    confidenceScore: profile.confidenceScore,
+    confidenceLevel: profile.confidenceLevel,
+    balanceHint: profile.balanceHint,
+    evidence: profile.evidence,
+    actionDistribution: profile.actionDistribution,
+    strengthSummary: profile.strengthSummary
+  }
+}
+
+export default {
+  private: {
+    running: false,
+    sessionFinished: false,
+    primaryText: "开始",
+    statusText: "未开始",
+    statusHint: "点击开始后挥拍",
+    errorText: "",
+    score: 0,
+    grade: "待测",
+    actionLabel: "待识别",
+    actionSummary: "待测·待识别",
+    count: 0,
+    best: 0,
+    overheadPct: "0%",
+    recognizedCount: 0,
+    forehandOverheadPct: "0%",
+    backhandOverheadPct: "0%",
+    forehandUnderhandPct: "0%",
+    backhandUnderhandPct: "0%",
+    average: 0,
+    totalScore: 0,
+    peakG: "0.00",
+    impactMs: 0,
+    scoreBarWidth: 8,
+    forehandOverheadWidth: 0,
+    backhandOverheadWidth: 0,
+    forehandUnderhandWidth: 0,
+    backhandUnderhandWidth: 0
+  },
+
+  onInit() {
+    engine = createTrajectoryRecognizer({ model: trajectoryModel })
+    styleTracker = createStyleTracker()
+    styleProfileTracker = createStyleProfileTracker()
+    this.loadBest()
+    this.loadStrengthBaseline()
+  },
+
+  onHide() {
+    this.stopSensor()
+  },
+
+  onDestroy() {
+    this.stopSensor()
+  },
+
+  toggleRun() {
+    if (this.running) {
+      this.stopSensor()
+    } else {
+      this.startSensor()
+    }
+  },
+
+  startSensor() {
+    var self = this
+    if (this.sessionFinished) {
+      this.resetSession()
+      this.sessionFinished = false
+    }
+    this.errorText = ""
+    engine.reset()
+    this.running = true
+    this.primaryText = "暂停"
+    this.statusText = "采集中"
+    this.statusHint = "保持手环贴紧手腕"
+    keepScreenAwake(true)
+    sensor.subscribeAccelerometer({
+      interval: "game",
+      callback: function (ret) {
+        self.handleSample(ret)
+      },
+      fail: function (msg, code) {
+        self.running = false
+        self.primaryText = "重试"
+        self.statusText = "异常"
+        self.statusHint = "传感器启动失败"
+        self.errorText = "传感器不可用 " + code
+        keepScreenAwake(false)
+        console.log("accelerometer fail", msg, code)
+      }
+    })
+  },
+
+  stopSensor() {
+    if (!this.running) return
+    try {
+      sensor.unsubscribeAccelerometer()
+    } catch (err) {
+      console.log("unsubscribeAccelerometer failed", err)
+    }
+    this.running = false
+    this.primaryText = "继续"
+    this.statusText = "已暂停"
+    this.statusHint = "暂停时不采集数据"
+    if (styleProfileTracker) styleProfileTracker.startNewRally()
+    keepScreenAwake(false)
+  },
+
+  endSession() {
+    var self = this
+    var profile = null
+    if (this.running) this.stopSensor()
+    keepScreenAwake(false)
+    this.sessionFinished = true
+    this.primaryText = "开始"
+    this.statusText = "已结束"
+    this.statusHint = "本次数据已保留"
+
+    try {
+      profile = styleProfileTracker.finalize(Date.now())
+    } catch (err) {
+      console.log("style profile finalize failed", err)
+      profile = this.createFallbackProfile()
+      this.errorText = "画像统计已降级"
+    }
+
+    this.saveStrengthBaseline(profile.baselineUpdate)
+    storage.set({
+      key: STYLE_PROFILE_KEY,
+      value: JSON.stringify(profileForStorage(profile)),
+      success: function () {
+        self.openStyleProfile()
+      },
+      fail: function (data, code) {
+        console.log("save style profile failed", data, code)
+        self.openStyleProfile()
+      }
+    })
+  },
+
+  resetSession() {
+    this.count = 0
+    this.totalScore = 0
+    this.average = 0
+    this.score = 0
+    this.grade = "待测"
+    this.actionLabel = "待识别"
+    this.actionSummary = "待测·待识别"
+    this.peakG = "0.00"
+    this.impactMs = 0
+    this.scoreBarWidth = 8
+    this.overheadPct = "0%"
+    this.recognizedCount = 0
+    this.forehandOverheadPct = "0%"
+    this.backhandOverheadPct = "0%"
+    this.forehandUnderhandPct = "0%"
+    this.backhandUnderhandPct = "0%"
+    this.forehandOverheadWidth = 0
+    this.backhandOverheadWidth = 0
+    this.forehandUnderhandWidth = 0
+    this.backhandUnderhandWidth = 0
+    this.sessionFinished = false
+    this.statusHint = this.running ? "已归零，继续采集" : "点击开始后挥拍"
+    engine.reset()
+    styleTracker.reset()
+    if (styleProfileTracker) styleProfileTracker.reset()
+  },
+
+  handleSample(ret) {
+    var now = Date.now()
+    var result = engine.push({
+      x: ret.x,
+      y: ret.y,
+      z: ret.z,
+      t: now
+    })
+
+    if (result.event) {
+      this.applySwing(result.event)
+    }
+  },
+
+  applySwing(event) {
+    var action = event.classification || {
+      id: "unknown",
+      label: "轨迹待确认",
+      bucket: "unknown",
+      confidence: 0,
+      status: "model_missing"
+    }
+    var profile = styleTracker.add(event, action)
+
+    try {
+      if (styleProfileTracker) styleProfileTracker.add(event, action)
+    } catch (err) {
+      console.log("style profile add failed", err)
+    }
+
+    this.score = event.score
+    this.grade = event.grade
+    this.actionLabel = action.label
+    this.actionSummary = event.grade + "·" + action.label
+    this.count += 1
+    this.totalScore += event.score
+    this.average = Math.round(this.totalScore / this.count)
+    this.peakG = safeFixed(event.peakG, 2)
+    this.impactMs = event.impactOffsetMs
+    this.scoreBarWidth = barWidth(event.score, SCORE_BAR_MAX)
+    this.statusText = action.id === "unknown" ? "待确认" : "已识别"
+    this.overheadPct = (profile.overheadPct || 0) + "%"
+    this.recognizedCount = profile.total || 0
+    this.forehandOverheadPct = (profile.forehandOverheadPct || 0) + "%"
+    this.backhandOverheadPct = (profile.backhandOverheadPct || 0) + "%"
+    this.forehandUnderhandPct = (profile.forehandUnderhandPct || 0) + "%"
+    this.backhandUnderhandPct = (profile.backhandUnderhandPct || 0) + "%"
+    this.forehandOverheadWidth = zoneBarWidth(profile.forehandOverheadPct)
+    this.backhandOverheadWidth = zoneBarWidth(profile.backhandOverheadPct)
+    this.forehandUnderhandWidth = zoneBarWidth(profile.forehandUnderhandPct)
+    this.backhandUnderhandWidth = zoneBarWidth(profile.backhandUnderhandPct)
+    this.statusHint = action.id === "unknown"
+      ? "先采集四类轨迹，再导入模型"
+      : action.label + " " + Math.round(action.confidence * 100) + "% / " + profile.hint
+
+    if (event.score > this.best) {
+      this.best = event.score
+      this.saveBest()
+    }
+
+  },
+
+  loadBest() {
+    var self = this
+    storage.get({
+      key: BEST_KEY,
+      default: "0",
+      success: function (data) {
+        self.best = toInt(data)
+      },
+      fail: function (data, code) {
+        console.log("load best failed", data, code)
+      }
+    })
+  },
+
+  saveBest() {
+    storage.set({
+      key: BEST_KEY,
+      value: String(this.best),
+      fail: function (data, code) {
+        console.log("save best failed", data, code)
+      }
+    })
+  },
+
+  loadStrengthBaseline() {
+    storage.get({
+      key: STRENGTH_BASELINE_KEY,
+      default: "",
+      success: function (data) {
+        var baseline = safeJsonParse(data, null)
+        if (baseline && styleProfileTracker) styleProfileTracker.setBaseline(baseline)
+      },
+      fail: function (data, code) {
+        console.log("load style baseline failed", data, code)
+      }
+    })
+  },
+
+  saveStrengthBaseline(baseline) {
+    if (!baseline) return
+    storage.set({
+      key: STRENGTH_BASELINE_KEY,
+      value: JSON.stringify(baseline),
+      fail: function (data, code) {
+        console.log("save style baseline failed", data, code)
+      }
+    })
+  },
+
+  openStyleProfile() {
+    router.push({
+      uri: "pages/result"
+    })
+  },
+
+  createFallbackProfile() {
+    var profile = styleTracker.getProfile()
+    var total = profile.total || 0
+    var hasData = total > 0
+    return {
+      version: "style-profile-v1-fallback",
+      sessionStartedAt: 0,
+      sessionEndedAt: Date.now(),
+      validSwingCount: total,
+      unknownCount: profile.unknownCount || 0,
+      totalCandidateCount: total + (profile.unknownCount || 0),
+      usedPersonalBaseline: false,
+      rawScores: { controlAttack: 0, powerAttack: 0, counterAttack: 0 },
+      shares: hasData
+        ? { controlAttackPct: 34, powerAttackPct: 33, counterAttackPct: 33 }
+        : { controlAttackPct: 33, powerAttackPct: 33, counterAttackPct: 34 },
+      primaryStyle: hasData ? "control_attack" : null,
+      primaryStyleName: hasData ? "本场基础统计" : "本场未形成有效倾向",
+      confidenceScore: 0,
+      confidenceLevel: hasData ? "很低" : "无有效数据",
+      balanceHint: "",
+      evidence: hasData
+        ? ["画像规则暂不可用", "已保留本场四类挥拍统计"]
+        : ["未检测到有效挥拍", "开始后完成挥拍再结束可形成倾向"],
+      actionDistribution: {
+        forehandOverheadPct: profile.forehandOverheadPct || 0,
+        backhandOverheadPct: profile.backhandOverheadPct || 0,
+        forehandUnderhandPct: profile.forehandUnderhandPct || 0,
+        backhandUnderhandPct: profile.backhandUnderhandPct || 0
+      },
+      strengthSummary: {
+        median: this.average || 0,
+        p75: this.score || 0,
+        p90: this.best || 0,
+        highPct: 0,
+        veryHighPct: 0
+      },
+      baselineUpdate: null
+    }
+  }
+}
+</script>
+
+<style>
+.page {
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  padding-left: 7px;
+  padding-right: 7px;
+  padding-top: 6px;
+  background-color: #05070c;
+}
+
+.topbar {
+  width: 178px;
+  height: 21px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.brand {
+  font-size: 17px;
+  font-weight: bold;
+  color: #ffffff;
+}
+
+.state {
+  font-size: 12px;
+  color: #5eead4;
+  text-align: right;
+}
+
+.score-panel {
+  width: 178px;
+  height: 74px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  margin-top: 2px;
+  padding-top: 4px;
+  border-radius: 6px;
+  background-color: #0d1320;
+}
+
+.score {
+  width: 120px;
+  height: 38px;
+  font-size: 32px;
+  font-weight: bold;
+  color: #ffffff;
+  text-align: center;
+  lines: 1;
+}
+
+.score-label {
+  width: 120px;
+  height: 11px;
+  font-size: 11px;
+  color: #8ea0b8;
+  text-align: center;
+  lines: 1;
+}
+
+.score-track {
+  width: 128px;
+  height: 4px;
+  margin-top: 2px;
+  border-radius: 3px;
+  background-color: #1c2838;
+}
+
+.score-fill {
+  height: 4px;
+  border-radius: 3px;
+  background-color: #5eead4;
+}
+
+.grade {
+  margin-top: 2px;
+  width: 120px;
+  height: 13px;
+  font-size: 11px;
+  color: #f6c453;
+  text-align: center;
+  lines: 1;
+}
+
+.stats-row {
+  width: 178px;
+  height: 38px;
+  margin-top: 3px;
+  flex-direction: row;
+  justify-content: flex-start;
+  padding-left: 30px;
+}
+
+.stat-card {
+  width: 50px;
+  height: 38px;
+  margin-right: 28px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  border-radius: 5px;
+  background-color: #101827;
+}
+
+.stat-value {
+  font-size: 19px;
+  font-weight: bold;
+  color: #ffffff;
+  text-align: center;
+}
+
+.stat-label {
+  font-size: 10px;
+  color: #8ea0b8;
+  text-align: center;
+}
+
+.zone-panel {
+  width: 178px;
+  height: 74px;
+  margin-top: 4px;
+  padding-left: 7px;
+  padding-right: 7px;
+  padding-top: 3px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  border-radius: 5px;
+  background-color: #0b101a;
+}
+
+.zone-head {
+  width: 164px;
+  height: 12px;
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.zone-title {
+  width: 96px;
+  font-size: 11px;
+  color: #8ea0b8;
+}
+
+.zone-total {
+  width: 52px;
+  font-size: 10px;
+  color: #6f8198;
+  text-align: right;
+}
+
+.zone-row {
+  width: 164px;
+  height: 14px;
+  flex-direction: row;
+  align-items: center;
+}
+
+.zone-label {
+  width: 54px;
+  font-size: 11px;
+  color: #dce6f4;
+  lines: 1;
+}
+
+.zone-track {
+  width: 80px;
+  height: 4px;
+  border-radius: 2px;
+  background-color: #1c2838;
+}
+
+.zone-fill-forehand-overhead,
+.zone-fill-backhand-overhead,
+.zone-fill-forehand-underhand,
+.zone-fill-backhand-underhand {
+  height: 4px;
+  border-radius: 2px;
+}
+
+.zone-fill-forehand-overhead {
+  background-color: #39c8ff;
+}
+
+.zone-fill-backhand-overhead {
+  background-color: #38d996;
+}
+
+.zone-fill-forehand-underhand {
+  background-color: #f6c453;
+}
+
+.zone-fill-backhand-underhand {
+  background-color: #ff7b72;
+}
+
+.zone-value {
+  width: 30px;
+  font-size: 11px;
+  color: #ffffff;
+  lines: 1;
+  text-align: right;
+}
+
+.error {
+  height: 10px;
+  margin-top: 1px;
+  font-size: 8px;
+  color: #ff7b72;
+  text-align: center;
+  lines: 1;
+}
+
+.actions {
+  width: 178px;
+  height: 30px;
+  margin-top: 2px;
+  flex-direction: row;
+  justify-content: flex-start;
+  padding-left: 28px;
+  align-items: center;
+}
+
+.primary-btn {
+  width: 74px;
+  height: 28px;
+  margin-right: 22px;
+  border-radius: 5px;
+  background-color: #5eead4;
+  color: #061018;
+  font-size: 16px;
+  font-weight: bold;
+}
+
+.ghost-btn {
+  width: 44px;
+  height: 28px;
+  border-radius: 5px;
+  background-color: #1c2838;
+  color: #e6eef8;
+  font-size: 15px;
+  font-weight: bold;
+}
+
+</style>

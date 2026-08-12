@@ -1,0 +1,10 @@
+<script>
+export default {
+  onCreate() {
+    console.log("Bandminton swing app created")
+  },
+  onDestroy() {
+    console.log("Bandminton swing app destroyed")
+  }
+}
+</script>

@@ -1,0 +1,6 @@
+allowBuilds:
+  '@parcel/watcher': true
+  protobufjs: true
+onlyBuiltDependencies:
+  - "@parcel/watcher"
+  - "protobufjs"
